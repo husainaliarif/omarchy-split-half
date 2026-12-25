@@ -18,6 +18,8 @@ BarWidget {
   // The focused monitor and the windows on it, most recently used first.
   property var monitor: null
   property var windows: []
+  // The monitor a window can be sent to, or null with only one connected.
+  property var next: null
   property bool canUndo: false
   property bool shortcutPending: false
   // Whether the last split is still as it was made, so its windows can swap.
@@ -37,6 +39,9 @@ BarWidget {
     return layouts.indexOf(name) >= 0 ? name : "half"
   }
   readonly property int need: placesIn(layout)
+  // There are more windows than places, so the user can tick which ones to use.
+  readonly property bool picking: windows.length > need
+  readonly property bool listed: picking || (!!next && windows.length > 0)
 
   // The windows the layout will hold: the picked ones that are still here, then
   // the last used. Small helper windows, such as a file picker, come last.
@@ -123,7 +128,7 @@ BarWidget {
   }
 
   function errorText(name) {
-    var known = ["hyprland", "windows", "room", "undo"]
+    var known = ["hyprland", "windows", "room", "undo", "monitor"]
     return strings.t("error." + (known.indexOf(name) >= 0 ? name : "action"))
   }
 
@@ -133,6 +138,7 @@ BarWidget {
       if (!result.ok) { shortcutPending = false; say(errorText(result.error), true); return }
       monitor = result.monitor
       windows = result.windows
+      next = result.next
       canUndo = result.undo
       placed = result.placed
       if (shortcutPending) Qt.callLater(runShortcut)
@@ -156,6 +162,7 @@ BarWidget {
       if (!result.ok) say(errorText(result.error), true)
       else if (kind === "undo") say(strings.t("undone"), false)
       else if (kind === "swap") say(strings.t("swapped"), false)
+      else if (kind === "send") say(strings.t("sent").arg(result.monitor), false)
       else if (!result.fits) say(strings.t("error.unequal"), true)
       else if (result.sizes.length !== 2 || result.sizes[0][0] !== result.sizes[1][0] || result.sizes[0][1] !== result.sizes[1][1]) say(strings.t("arranged"), false)
       else say(strings.t("done").arg(whole(result.sizes[0][0])).arg(whole(result.sizes[0][1])), false)
@@ -398,11 +405,11 @@ BarWidget {
         }
       }
 
-      Label { visible: root.windows.length > root.need; text: strings.tn("pick", root.need).arg(root.need); font.bold: true }
+      Label { visible: root.listed; text: root.picking ? strings.tn("pick", root.need).arg(root.need) : strings.t("windows"); font.bold: true }
 
       Flickable {
         id: list
-        visible: root.windows.length > root.need
+        visible: root.listed
         width: parent.width
         height: Math.min(rows.implicitHeight, Style.space(210))
         contentHeight: rows.implicitHeight
@@ -414,18 +421,21 @@ BarWidget {
           width: list.width
 
           Repeater {
-            model: root.windows.length > root.need ? root.windows : []
+            model: root.listed ? root.windows : []
             ListRow {
               required property var modelData
               readonly property bool ticked: root.chosen.some(function(item) { return item.address === modelData.address })
               width: rows.width
-              mark: ticked ? "󰄲" : "󰄱"
+              mark: !root.picking ? "" : ticked ? "󰄲" : "󰄱"
               markColor: ticked ? Commons.Color.accent : Commons.Color.popups.text
               icon: root.appIcon(modelData)
               title: root.appName(modelData)
               hint: modelData.title
               clickable: !ticked && !root.working
               onClicked: root.pick(modelData.address)
+              action: root.next ? strings.t("send").arg(root.next.name) : ""
+              actionEnabled: !root.working
+              onActed: root.act(["send", modelData.address, String(root.dockRoom)])
             }
           }
         }

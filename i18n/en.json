@@ -40,5 +40,9 @@
   "need": {
     "one": "Open %1 more window on this workspace for this layout.",
     "other": "Open %1 more windows on this workspace for this layout."
-  }
+  },
+  "windows": "Windows",
+  "send": "Move to %1",
+  "sent": "Moved to %1",
+  "error.monitor": "There is no other monitor"
 }

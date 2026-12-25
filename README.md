@@ -35,6 +35,14 @@ Pick a layout, check the sketch to see which window goes where, and press **Spli
 - Floating windows leave room for titlebars, and for the Omarchy dock when it is set to always show.
 - Pinned windows, and windows on other workspaces, are left alone.
 
+## More than one monitor
+
+Split, Swap, Undo and the shortcut work on the monitor you are on, and leave the others alone. Each monitor's split has its own Undo.
+
+With two or more connected, every window in the popup has a **Move to** button. It sends the window to the next monitor, from left to right and then back to the first, and you stay where you are. A floating window that is too large for that monitor is made smaller.
+
+If you unplug a monitor after a split, or move the split to another one, Undo follows the windows and puts them back in the same places on the monitor they are on now. On a monitor of another size those places are scaled to fit.
+
 It shares the space between windows. It does not turn one monitor into two virtual ones.
 
 ## Keyboard shortcut

@@ -39,6 +39,7 @@ case "$1 ${2:-}" in
           | map(if .address == $a then . + $q elif .address == $b then . + $p else . end)' ;;
       *window.fullscreen*unset*) change --arg a "$a" 'map(if .address == $a then .fullscreen = 0 else . end)' ;;
       *window.fullscreen*maximized*set*) change --arg a "$a" 'map(if .address == $a then .fullscreen = 1 else . end)' ;;
+      *window.move*monitor*) [[ -e stuck ]] || change --arg a "$a" --argjson t "$(m=$(grep -o 'monitor = "[^"]*' <<<"$2"); jq -c --arg m "${m#*\"}" '.[] | select(.name == $m)' monitors.json)" 'map(if .address == $a then .monitor = $t.id | .workspace.id = $t.activeWorkspace.id else . end)' ;;
       *window.move*) change --arg a "$a" --argjson x "$x" --argjson y "$y" 'map(if .address == $a then .at = [$x, $y] else . end)' ;;
       *window.resize*"relative = false"*) change --arg a "$a" --argjson x "$x" --argjson y "$y" --argjson least "$(cat least)" 'map(if .address == $a then .size = ([$x, $least] | [max, $y]) else . end)' ;;
       *window.resize*"relative = true"*) change --arg a "$a" --argjson x "$x" --argjson y "$y" '(map(select(.floating | not)) | sort_by(.at)) as [$p, $q]
@@ -51,12 +52,12 @@ chmod +x "$box/bin/hyprctl"
 run() { PATH="$box/bin:$PATH" XDG_RUNTIME_DIR="$box/run" XDG_CONFIG_HOME="$box/config" bash "$script" "$@"; }
 
 monitor() { # <jq change>
-  jq -n '[{name: "HDMI-A-1", focused: false, width: 1920, height: 1080, physicalWidth: 520, physicalHeight: 290, refreshRate: 60, x: 3440, y: 0, scale: 1, transform: 0, reserved: [0,0,0,0], activeWorkspace: {id: 2}, make: "", model: ""},
-    ({name: "DP-1", focused: true, width: 3440, height: 1440, physicalWidth: 790, physicalHeight: 350, refreshRate: 200, x: 0, y: 0, scale: 1, transform: 0, reserved: [0,32,0,0], activeWorkspace: {id: 1}, make: "MSI", model: "MAG"} | '"${1:-.}"')]' > "$box/monitors.json"
+  jq -n '[{id: 1, name: "HDMI-A-1", focused: false, width: 1920, height: 1080, physicalWidth: 520, physicalHeight: 290, refreshRate: 60, x: 3440, y: 0, scale: 1, transform: 0, reserved: [0,0,0,0], activeWorkspace: {id: 2}, make: "", model: ""},
+    ({id: 0, name: "DP-1", focused: true, width: 3440, height: 1440, physicalWidth: 790, physicalHeight: 350, refreshRate: 200, x: 0, y: 0, scale: 1, transform: 0, reserved: [0,32,0,0], activeWorkspace: {id: 1}, make: "MSI", model: "MAG"} | '"${1:-.}"')]' > "$box/monitors.json"
 }
 window() { # <address> <floating> <x> <y> <w> <h> <focus> [jq change]
   jq -nc --arg a "$1" --argjson f "$2" --argjson x "$3" --argjson y "$4" --argjson w "$5" --argjson h "$6" --argjson o "$7" \
-    '{address: $a, pid: 7, class: "app", title: "<b>t</b>", mapped: true, hidden: false, pinned: false, floating: $f, fullscreen: 0, at: [$x, $y], size: [$w, $h], focusHistoryID: $o, tags: [], workspace: {id: 1}} | '"${8:-.}"
+    '{address: $a, pid: 7, class: "app", title: "<b>t</b>", mapped: true, hidden: false, pinned: false, floating: $f, fullscreen: 0, at: [$x, $y], size: [$w, $h], focusHistoryID: $o, tags: [], monitor: 0, workspace: {id: 1}} | '"${8:-.}"
 }
 windows() { jq -s . > "$box/clients.json"; }
 reset() {
@@ -188,7 +189,47 @@ ok "undo restores the one still open" '[[ $(of 0xb .size) == "[1098,1288]" ]]'
 reset; run split half 0 0xa 0xb >/dev/null; { window 0xb true 9 9 9 9 0 ".pid = 8"; } | windows
 ok "a reused address is not mistaken for the window" '[[ $(run status | jq .undo) == false ]]'
 
+# The second monitor alone, with the first one's windows under a new number.
+unplug() { # [jq change to the windows]
+  jq '[.[] | select(.name == "HDMI-A-1") | .focused = true]' "$box/monitors.json" > "$box/m" && mv "$box/m" "$box/monitors.json"
+  jq "map(.workspace.id = 2 | .at[0] += 3440 | ${1:-.})" "$box/clients.json" > "$box/c" && mv "$box/c" "$box/clients.json"
+}
+reset; run split half 0 0xa 0xb >/dev/null; unplug
+ok "undo follows the windows to another monitor" '[[ $(run status | jq .undo) == true ]]'
+run undo >/dev/null
+ok "undo keeps every window on that monitor" 'jq -e "all(.at[0] >= 3440 and .at[1] >= 0 and .at[0] + .size[0] <= 5360 and .at[1] + .size[1] <= 1080)" "$box/clients.json" >/dev/null'
+ok "and in the same place, scaled" '[[ $(of 0xa "[.at[0], .size[0]]") == "[3447,1283]" ]]'
+reset; run split half 0 0xa 0xb >/dev/null; monitor '.x = 1920 | .y = 100'
+jq 'map(.at[0] += 1920 | .at[1] += 100)' "$box/clients.json" > "$box/c" && mv "$box/c" "$box/clients.json"
+ok "a split that moved with its monitor can still swap" '[[ $(run status | jq .placed) == true && $(run swap | jq .ok) == true ]]'
+run undo >/dev/null
+ok "and be undone" '[[ $(of 0xa "[.at, .size]") == "[[1933,168],[2299,1291]]" ]]'
+reset; run split half 0 0xa 0xb >/dev/null
+jq 'map(if .address == "0xa" then .workspace.id = 2 else . end)' "$box/clients.json" > "$box/c" && mv "$box/c" "$box/clients.json"
+ok "the rest of a split stays with its workspace" '[[ $(run status | jq .undo) == true ]]'
+jq 'map(.focused |= not)' "$box/monitors.json" > "$box/m" && mv "$box/m" "$box/monitors.json"
+ok "and is not offered where one window went" '[[ $(run status | jq .undo) == false ]]'
+
 reset
+ok "the next monitor is named" '[[ $(run status | jq -r .next.name) == HDMI-A-1 ]]'
+out=$(run send 0xa 0); window=$(of 0xa .)
+ok "a window is sent to the next monitor" '[[ $(jq -r .monitor <<<"$out") == HDMI-A-1 && $(jq -c "[.monitor, .workspace.id]" <<<"$window") == "[1,2]" ]]'
+ok "one that is too large is made to fit" '[[ $(jq -c "[.at, .size]" <<<"$window") == "[[3444,4],[1912,1072]]" ]]'
+ok "the other window stays" '[[ $(of 0xb "[.at, .size, .monitor]") == "[[2326,71],[1098,1288],0]" ]]'
+reset; { window 0xa true 2636 736 800 700 0; } | windows; run send 0xa 0 >/dev/null
+ok "a small one keeps its size and its corner" '[[ $(of 0xa "[.at, .size]") == "[[4556,376],[800,700]]" ]]'
+reset; { window 0xa true 13 68 900 700 0 ".fullscreen = 1"; } | windows; run send 0xa 0 >/dev/null
+ok "a maximized one is maximized there too" '[[ $(of 0xa "[.monitor, .fullscreen]") == "[1,1]" ]]'
+reset; { window 0xa false 4 36 3432 1400 0; } | windows; run send 0xa 0 >/dev/null
+ok "a tiled one is left to the tiles there" '[[ $(of 0xa .floating) == false && $(grep -c resize "$box/dispatches") == 0 ]]'
+reset; touch "$box/stuck"
+ok "a move that did not happen is an error" '[[ $(run send 0xa 0 | jq -r .error) == action ]]'
+rm "$box/stuck"
+reset; unplug; : > "$box/dispatches"
+ok "with one monitor there is nowhere to send" '[[ $(run status | jq .next) == null && $(run send 0xa 0 | jq -r .error) == monitor && ! -s "$box/dispatches" ]]'
+
+reset
+ok "only an address can be sent" '[[ $(run send "0xa\" })" 0 | jq -r .error) == windows ]]'
 ok "a missing window is an error" '[[ $(run split half 0 0xa 0xc | jq -r .error) == windows ]]'
 ok "the same window twice is an error" '[[ $(run split half 0 0xa 0xa | jq -r .error) == windows ]]'
 ok "only addresses are accepted" '[[ $(run split half 0 "0xa\" })" 0xb | jq -r .error) == windows && $(run split half "x[\$(id)]" 0xa 0xb | jq -r .error) == windows ]]'

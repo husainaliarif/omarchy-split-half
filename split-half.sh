@@ -5,6 +5,7 @@
 #   split-half.sh split half|wide|thirds|quarters <dock> <window>...
 #   split-half.sh swap        each window of the split moves on to the next one's place
 #   split-half.sh undo
+#   split-half.sh send <window> <dock>   the window goes to the next monitor
 #
 # <dock> is the room in pixels an always-visible Omarchy dock needs. Windows
 # are given in the order of their places: left to right, then top to bottom.
@@ -42,47 +43,69 @@ place() { # <window> <x> <y> <width> <height>
 read_monitor() {
   monitors=$(hyprctl monitors -j 2>/dev/null) || fail hyprland
   # Sizes as the eye sees them: turned with the monitor, then scaled.
-  monitor=$(jq -ce '
-    (map(select(.focused)) + .)[0]
-    | (.transform % 2 == 1) as $turned
+  monitors=$(jq -ce 'map( (.transform % 2 == 1) as $turned
     | (if $turned then [.height, .width] else [.width, .height] end) as [$w, $h]
     | (if $turned then [.physicalHeight, .physicalWidth] else [.physicalWidth, .physicalHeight] end) as [$pw, $ph]
     # Some screens and TVs report their shape, 16:9 or 16:10, instead of a size.
     | ([$pw, $ph] | sort) as $mm
     | ($mm[0] > 0 and ([[90, 160], [100, 160], [9, 16], [10, 16]] | index([$mm])) == null) as $known
     | {
-        name, make, model, width: $w, height: $h, refresh: .refreshRate, scale, x, y,
+        id, focused, name, make, model, width: $w, height: $h, refresh: .refreshRate, scale, x, y,
         logicalWidth: ($w / .scale | round), logicalHeight: ($h / .scale | round),
         physicalWidth: (if $known then $pw / 25.4 else 0 end),
         physicalHeight: (if $known then $ph / 25.4 else 0 end),
         diagonal: (if $known then ($pw * $pw + $ph * $ph | sqrt) / 25.4 else 0 end),
         portrait: ($h > $w), reserved, workspace: .activeWorkspace.id
-      }' <<<"$monitors" 2>/dev/null) || fail hyprland
+      }) | sort_by(.x, .y) | select(length > 0)' <<<"$monitors" 2>/dev/null) || fail hyprland
+  monitor=$(jq -c '(map(select(.focused)) + .)[0]' <<<"$monitors")
+  # The monitor to its right, or the first one again from the last. Null with one monitor.
+  next=$(jq -c --argjson m "$monitor" 'if length < 2 then null else .[(map(.name) | index([$m.name]) + 1) % length] end' <<<"$monitors")
   workspace=$(jq -r .workspace <<<"$monitor")
-  state="$state_dir/$workspace.json"
+  # The part of the monitor its bars leave free.
+  area=$(jq -c '[.x + .reserved[0], .y + .reserved[1],
+    .logicalWidth - .reserved[0] - .reserved[2], .logicalHeight - .reserved[1] - .reserved[3]]' <<<"$monitor")
 }
 
 # Most recently used first. The tabs of a group that are out of sight are left
 # out, and so are pinned windows, which stay above everything on purpose.
 read_windows() {
-  windows=$(hyprctl clients -j 2>/dev/null | jq -ce --argjson workspace "$workspace" '
+  clients=$(hyprctl clients -j 2>/dev/null) || fail hyprland
+  windows=$(jq -ce --argjson workspace "$workspace" '
     map(select(.workspace.id == $workspace and .mapped and (.hidden | not) and (.pinned | not)))
     | sort_by(if .focusHistoryID < 0 then 1e9 else .focusHistoryID end)
     | map({address, pid, class, title: .title[0:200], at, size, floating, fullscreen,
         # Omarchy tags file pickers and other small helper windows with this.
-        helper: ((.tags // []) | any(rtrimstr("*") == "floating-window"))})') || fail hyprland
+        helper: ((.tags // []) | any(rtrimstr("*") == "floating-window"))})' <<<"$clients") || fail hyprland
 }
 
-# The saved windows that are still here, or nothing. "placed" says whether they
-# are all still where the split put them.
+# The last split of this workspace, with the saved windows that are still here,
+# or nothing. "placed" says whether they are all still where the split put them.
+#
+# Unplugging a monitor moves its workspaces to another one, and Omarchy then
+# gives them new numbers. So a split also belongs here when all its windows are
+# here, and its places are carried over to the monitor they are on now.
 read_undo() {
+  local file
+  undo="" state=""
+  while read -r file; do
+    undo=$(jq -ce --argjson windows "$windows" --argjson clients "$clients" --argjson workspace "$workspace" --argjson area "$area" '
+      def same($old): .address == $old.address and .pid == $old.pid;
+      select(.workspace == $workspace or ([.windows[] as $old | $clients[] | select(same($old))] | all(.workspace.id == $workspace)))
+      | .windows |= map(. as $old | select($windows | any(same($old))))
+      | select(.windows | length > 0)
+      | (.area // $area) as $was
+      | def size: [.[0] * $area[2] / $was[2], .[1] * $area[3] / $was[3]] | map(round);
+        def at: [$area[0] + (.[0] - $was[0]) * $area[2] / $was[2], $area[1] + (.[1] - $was[1]) * $area[3] / $was[3]] | map(round);
+      if $was == $area then . else
+        (.windows[], (.after // [])[]) |= (.at |= at | .size |= size)
+        | (.tiled // [])[].at |= at
+        | if .edge then .edge.size |= size else . end
+      end
+      | .area = $area
+      | .placed = ((.after // []) | length > 0 and all(. as $a | $windows | any(.address == $a.address and .at == $a.at and .size == $a.size)))
+      ' "$file" 2>/dev/null) && { state=$file; return; }
+  done < <(ls -t -- "$state_dir"/*.json 2>/dev/null)
   undo=""
-  [[ -f $state ]] || return
-  undo=$(jq -ce --argjson windows "$windows" '
-    .windows |= map(. as $old | select($windows | any(.address == $old.address and .pid == $old.pid)))
-    | select(.windows | length > 0)
-    | .placed = ((.after // []) | length > 0 and all(. as $a | $windows | any(.address == $a.address and .at == $a.at and .size == $a.size)))
-    ' "$state" 2>/dev/null) || undo=""
 }
 
 # Where each window goes, in the layout's coordinates and without its borders.
@@ -111,7 +134,8 @@ boxes() { # <layout> <dock>
       (($to - $from - $gap) * 0.7 | floor) as $part
       | [[$from, $part], [$from + $part + $gap, $to - $from - $part - $gap]];
     def parts($from; $to; $gap):
-      if $layout == "wide" then wide($from; $to; $gap)
+      if $layout == "full" then equal($from; $to; $gap; 1)
+      elif $layout == "wide" then wide($from; $to; $gap)
       else equal($from; $to; $gap; if $layout == "thirds" then 3 else 2 end) end;
 
     (.x + .reserved[0] + room("left") + side($out; 3)) as $left
@@ -193,7 +217,7 @@ save_after() {
 }
 
 split() {
-  local layout="${1:-}" dock="${2:-0}" need before address tiled order mode=floating fits wanted
+  local layout="${1:-}" dock="${2:-0}" need before address tiled order mode=floating fits wanted old
   case $layout in half | wide) need=2 ;; thirds) need=3 ;; quarters) need=4 ;; *) fail layout ;; esac
   shift 2 || fail windows
   [[ $dock =~ ^[0-9]{1,4}$ && $# == "$need" ]] || fail windows
@@ -231,19 +255,24 @@ split() {
       | sort_by(.at) | {beside: $beside, first: .[0].address, second: .[1].address, size: .[0].size}' <<<"$windows")
   fi
   mkdir -p -m 700 "$state_dir"
+  # Named after a window, which keeps its address when its workspace is renumbered.
+  old=$state state="$state_dir/$1.json"
   jq -nc --argjson old "${undo:-null}" --argjson now "$windows" --argjson before "$before" \
-    --argjson group "$(jq -c 'map(.address)' <<<"$group")" --argjson edge "$edge" '
+    --argjson group "$(jq -c 'map(.address)' <<<"$group")" --argjson edge "$edge" \
+    --argjson workspace "$workspace" --argjson area "$area" '
     def still($a): $old != null and (($old.after // [])[] | select(.address == $a) | . as $was
       | $now | any(.address == $a and .at == $was.at and .size == $was.size)) // false;
     def full($a): ($before[] | select(.address == $a).fullscreen) // 0;
     ([($old.windows // [])[] | select(still(.address))]) as $kept
     | ($kept | map(.address)) as $names
     | {
+        workspace: $workspace, area: $area,
         windows: ($kept + [$now[] | select(.address as $a | ($group | index([$a])) and ($names | index([$a]) | not))
           | {address, pid, at, size, floating, fullscreen: full(.address)}]),
         tiled: (if $kept != [] then $old.tiled else [$now[] | select(.floating | not) | {address, at}] end),
         edge: (if $kept != [] then $old.edge else $edge end)
       }' >"$state" || fail hyprland
+  [[ -z $old || $old == "$state" ]] || rm -f -- "$old"
 
   if [[ $mode == tiled ]]; then split_tiled "$layout" "$@"; else split_floating "$wanted"; fi
 
@@ -280,6 +309,7 @@ swap() {
   fi
   sleep 0.1
   read_windows
+  printf '%s\n' "$undo" >"$state"
   save_after
   echo '{"ok":true}'
 }
@@ -336,16 +366,55 @@ undo() {
   echo '{"ok":true}'
 }
 
+# A floating window keeps its size where it fits, and its place between the edges.
+send() { # <window> <dock>
+  local address="${1:-}" dock="${2:-0}" window here there full name
+  [[ $address =~ ^0x[0-9a-f]+$ && $dock =~ ^[0-9]{1,4}$ ]] || fail windows
+  read_monitor
+  read_group "$address"
+  name=$(jq -r '.name // empty' <<<"$next")
+  [[ $name =~ ^[A-Za-z0-9._:-]+$ ]] || fail monitor
+  here=$(boxes full "$dock") && there=$(monitor=$next; boxes full "$dock") || fail hyprland
+
+  full=$(jq '.[0].fullscreen' <<<"$group")
+  if ((full > 0)); then
+    on_window fullscreen "$address" 'mode = "fullscreen", action = "unset"'
+    on_window fullscreen "$address" 'mode = "maximized", action = "unset"'
+    sleep 0.15
+    read_group "$address"
+  fi
+  on_window move "$address" "monitor = \"$name\", follow = false"
+  # A floating or tiled workspace may take the window in its own way first.
+  sleep 0.15
+  window=$(window_now "$address" .)
+  [[ $(jq .monitor <<<"$window") == "$(jq .id <<<"$next")" ]] || fail action
+  if [[ $(jq '.[0].floating' <<<"$group") == true && $(jq .floating <<<"$window") == true ]]; then
+    place "$address" $(jq -r --argjson here "$here" --argjson there "$there" '
+      .[0] as $w | $here[0] as $h | $there[0] as $t
+      | [0, 1 | . as $i | [$w.size[$i], $t.size[$i]] | min] as $size
+      | [0, 1 | . as $i | ($h.size[$i] - $w.size[$i]) as $free
+          | (if $free > 0 then ($w.at[$i] - $h.at[$i]) / $free else 0 end | [[., 0] | max, 1] | min) as $share
+          | $t.at[$i] + ($t.size[$i] - $size[$i]) * $share | round] + $size | .[]' <<<"$group")
+    on_window alter_zorder "$address" 'mode = "top"'
+  fi
+  case $full in
+    1) on_window fullscreen "$address" 'mode = "maximized", action = "set"' ;;
+    2 | 3) on_window fullscreen "$address" 'mode = "fullscreen", action = "set"' ;;
+  esac
+  jq -nc --arg name "$name" '{ok: true, monitor: $name}'
+}
+
 case "${1:-}" in
   status)
     read_monitor
     read_windows
     read_undo
-    jq -nc --argjson monitor "$monitor" --argjson windows "$windows" --argjson undo "${undo:-null}" \
-      '{ok: true, monitor: $monitor, windows: $windows, undo: ($undo != null), placed: ($undo.placed // false)}'
+    jq -nc --argjson monitor "$monitor" --argjson windows "$windows" --argjson undo "${undo:-null}" --argjson next "$next" \
+      '{ok: true, monitor: $monitor, next: ($next | if . then {name, model} else null end), windows: $windows, undo: ($undo != null), placed: ($undo.placed // false)}'
     ;;
   split) shift; split "$@" ;;
   swap) swap ;;
   undo) undo ;;
-  *) echo "Usage: split-half.sh status | split <layout> <dock> <window>... | swap | undo" >&2; exit 2 ;;
+  send) shift; send "$@" ;;
+  *) echo "Usage: split-half.sh status | split <layout> <dock> <window>... | swap | undo | send <window> <dock>" >&2; exit 2 ;;
 esac

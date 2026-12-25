@@ -2,8 +2,10 @@ import QtQuick
 import Quickshell
 import qs.Commons
 import qs.Commons as Commons
+import qs.Ui
 
-// One window in the list: a tick, its icon, and the app over the window's title.
+// One window in the list: a tick, its icon, the app over the window's title,
+// and a button at the end.
 Item {
   id: row
 
@@ -13,8 +15,11 @@ Item {
   property string title: ""
   property string hint: ""
   property bool clickable: false
+  property string action: ""
+  property bool actionEnabled: true
 
   signal clicked()
+  signal acted()
 
   height: Style.space(42)
 
@@ -59,7 +64,7 @@ Item {
     width: visible ? Style.space(24) : 0
     height: Style.space(24)
     anchors.left: markLabel.right
-    anchors.leftMargin: Style.spacing.lg
+    anchors.leftMargin: row.mark !== "" ? Style.spacing.lg : 0
     anchors.verticalCenter: parent.verticalCenter
     // An icon theme can name a file that is not there.
     property string broken: ""
@@ -70,10 +75,24 @@ Item {
     asynchronous: true
   }
 
+  Button {
+    id: button
+    visible: row.action !== ""
+    anchors.right: parent.right
+    anchors.verticalCenter: parent.verticalCenter
+    text: row.action
+    bordered: true
+    fontSize: Style.font.caption
+    enabled: row.actionEnabled
+    opacity: enabled ? 1 : 0.4
+    foreground: Commons.Color.popups.text
+    onClicked: row.acted()
+  }
+
   Column {
     anchors.left: iconImage.right
     anchors.leftMargin: Style.spacing.xl
-    anchors.right: parent.right
+    anchors.right: button.visible ? button.left : parent.right
     anchors.rightMargin: Style.spacing.sm
     anchors.verticalCenter: parent.verticalCenter
 
