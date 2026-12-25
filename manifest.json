@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.husainaliarif.split-half",
+  "name": "Split Half",
+  "version": "1.0.0",
+  "author": "husainaliarif",
+  "license": "MIT",
+  "description": "See your monitor's size and split the screen into halves, 70/30, thirds or quarters, from the bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Split Half",
+    "description": "See your monitor's size and split the screen between your windows",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
